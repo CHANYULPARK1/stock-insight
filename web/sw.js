@@ -1,5 +1,5 @@
 // 앱 화면은 저장해 두고(오프라인에서도 열림), 시세 데이터는 항상 최신을 먼저 받아온다.
-const CACHE = 'chance-v3';
+const CACHE = 'chance-v4';
 const SHELL = ['./', 'index.html', 'manifest.json', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

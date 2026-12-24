@@ -140,11 +140,32 @@ def frame(mk: str) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- 매수 구간 진입 후 매도 계획 성적
-def plan_stats(f: pd.DataFrame, mk: str) -> dict:
-    """매수 구간 첫 진입 다음 날 시가에 샀을 때: 목표가 도달률, 매도 방법별 성적(거래비용 포함), 보유 중 하락폭.
+def _table(vol, mx, lo, nb=5):
+    """변동성 구간별 반등폭·하락폭 분위수 표. (변동성이 2배라고 반등폭이 2배가 되지는 않아서, 구간별로 직접 잰다)"""
+    edges = np.quantile(vol, np.linspace(0, 1, nb + 1)[1:-1])
+    b = np.searchsorted(edges, vol)
+    t = {"vol": [], "q30": [], "q50": [], "d50": [], "d25": [], "d10": []}
+    for k in range(nb):
+        m = b == k
+        if m.sum() < 30:
+            continue
+        t["vol"].append(float(np.median(vol[m])))
+        t["q30"].append(float(np.quantile(mx[m], 0.3))); t["q50"].append(float(np.quantile(mx[m], 0.5)))
+        for q, key in ((0.5, "d50"), (0.25, "d25"), (0.1, "d10")):
+            t[key].append(float(np.quantile(lo[m], q)))
+    return t
 
-    목표가 = 매수가 x (1 + z x 그 종목의 60일 변동성).  z 는 과거 사례의 '변동성 대비 60일 내 최고 반등폭' 분포에서
-    30% 지점(=과거 70%가 도달) / 50% 지점(=과거 절반이 도달).  검증은 매달 '그 전에 결과가 확정된 사례'만으로 z 를 정해 진행.
+
+def target_of(t: dict, vol, key: str):
+    """표에서 이 종목 변동성에 해당하는 값을 읽는다(구간 사이는 직선으로 잇는다)."""
+    return np.interp(vol, t["vol"], t[key])
+
+
+def plan_stats(f: pd.DataFrame, mk: str) -> dict:
+    """적정 매수가(= 평소 눌림의 깊은 5% 지점) 아래로 처음 내려온 다음 날 시가에 샀을 때의 성적.
+
+    목표가 = 매수가 x (1 + 반등폭).  반등폭은 '변동성이 비슷했던 과거 사례'의 60일 내 최고 반등폭 분포에서
+    30% 지점(=과거 70%가 도달) / 50% 지점(=절반이 도달).  검증은 매달 '그 전에 결과가 확정된 사례'만으로 표를 만들어 진행.
     """
     c = COST[mk]
     f = f[f.ret1.abs() < 0.4]
@@ -152,7 +173,7 @@ def plan_stats(f: pd.DataFrame, mk: str) -> dict:
     for t, d in f.groupby("ticker", sort=False):
         d = d.reset_index(drop=True)
         hi, lo, cl, op = d.high.values, d.low.values, d.close.values, d.open.values
-        z = ((d.bz1_evt | d.bz2_evt | d.bz3_evt) & d.member).values
+        z = (d.bz3_evt & d.member).values
         last = -99
         for i in np.flatnonzero(z):
             if i - last <= 20 or i + H + 1 >= len(d):
@@ -168,15 +189,15 @@ def plan_stats(f: pd.DataFrame, mk: str) -> dict:
     o = np.argsort(r.date.values, kind="stable")
     r = r.iloc[o].reset_index(drop=True)
     HI, LO, CL, OP = np.array(HI)[o], np.array(LO)[o], np.array(CL)[o], np.array(OP)[o]
-    sc = r.vol.values * np.sqrt(H)
-    zmx, zlo = (HI.max(1) - 1) / sc, (LO.min(1) - 1) / sc
+    vol, mx, mn = r.vol.values, HI.max(1) - 1, LO.min(1) - 1
     dates = r.date.values
     done = dates + np.timedelta64(90, "D")
     T = np.full((len(r), 2), np.nan)
     for per, idx in r.groupby(pd.to_datetime(r.date).dt.to_period("M")).groups.items():
         k = np.searchsorted(done, np.datetime64(per.start_time), side="right")
         if k >= 300:
-            T[idx] = np.quantile(zmx[max(0, k - 6000):k], [0.3, 0.5])[None, :] * sc[idx][:, None]
+            tb = _table(vol[:k], mx[:k], mn[:k])
+            T[idx, 0], T[idx, 1] = target_of(tb, vol[idx], "q30"), target_of(tb, vol[idx], "q50")
     ok = ~np.isnan(T[:, 0])
     val = ok & (dates >= np.datetime64(B.SPLIT))
 
@@ -203,16 +224,35 @@ def plan_stats(f: pd.DataFrame, mk: str) -> dict:
 
     reach = HI.max(1)[:, None] >= 1 + T
     yr = pd.Series(reach[ok, 0]).groupby(pd.to_datetime(dates[ok]).year.values).mean()
+    vq = np.searchsorted(np.quantile(vol[ok], [1 / 3, 2 / 3]), vol)           # 변동성 낮음/중간/높음 별로도 맞는지
+    by_vol = [[B.pct(reach[ok & (vq == k), 0].mean()), B.pct(reach[ok & (vq == k), 1].mean()),
+               B.pct(np.nanmean(T[ok & (vq == k), 1]))] for k in range(3)]
     return {"n": int(ok.sum()), "nVal": int(val.sum()), "cost": c * 100, "h": H,
-            "z": [B.num(x, 4) for x in np.quantile(zmx, [0.3, 0.5])],            # 오늘 목표가 계산에 쓰는 값
-            "zdd": [B.num(x, 4) for x in np.quantile(zlo, [0.5, 0.25, 0.1])],    # 보유 중 최저점: 보통 / 나쁜 25% / 나쁜 10%
+            "table": {k: [B.num(x, 4) for x in v] for k, v in _table(vol, mx, mn, 6).items()},   # 오늘 목표가 계산에 쓰는 표
             "reach": [B.pct(reach[ok, 0].mean()), B.pct(reach[ok, 1].mean())],
             "reachVal": [B.pct(reach[val, 0].mean()), B.pct(reach[val, 1].mean())],
-            "reachYr": [round(100 * yr.min()), round(100 * yr.max())],
+            "reachYr": [round(100 * yr.min()), round(100 * yr.max())], "reachVol": by_vol,
             "tgtAvg": [B.pct(np.nanmean(T[ok, 0])), B.pct(np.nanmean(T[ok, 1]))],
-            "dd": [B.pct(x) for x in np.quantile(LO.min(1)[ok] - 1, [0.5, 0.25, 0.1])],
+            "dd": [B.pct(x) for x in np.quantile(mn[ok], [0.5, 0.25, 0.1])],
             "hold": rule(), "t70": rule(tgt=T[:, 0]), "t50": rule(tgt=T[:, 1]), "half": rule(half=T[:, 0]),
             "stop15": rule(stop=0.15)}
+
+
+def level_stats(m: pd.DataFrame) -> dict:
+    """가격 수준별 '그 상태였던 모든 날'의 3개월 뒤 성적. (첫 진입일만 보면 좋아 보이는 착시를 피하려고 모든 날로 센다)"""
+    x = m[m.fwd60.notna() & (m.ret1.abs() < 0.4) & m.dq80.notna()]
+    deep = x.depth >= x.dmax
+    panic = x.idx_dd60 < -0.10
+
+    def one(g):
+        return {"n": int(len(g)), "win60": B.pct((g.fwd60 > 0).mean()), "mean60": B.pct(g.fwd60.mean()),
+                "bad15": B.pct((g.fwd60 < -0.15).mean()), "bad30": B.pct((g.fwd60 < -0.30).mean()),
+                "min60": B.pct(g.fwd_min60.median())}
+    return {"any": one(x), "w1": one(x[(x.bz == 1)]), "w2": one(x[(x.bz == 2)]), "buy": one(x[(x.bz == 3) & ~deep]),
+            "deep": one(x[deep]), "deepPanic": one(x[deep & panic]), "deepCalm": one(x[deep & ~panic]),
+            "buyPanic": one(x[(x.bz == 3) & panic]), "buyCalm": one(x[(x.bz == 3) & ~panic]),
+            "anyPanic": one(x[panic]), "anyCalm": one(x[~panic]),
+            "restPanic": one(x[(x.bz < 3) & panic])}
 
 
 def main() -> None:
@@ -229,15 +269,14 @@ def main() -> None:
         m = f[f.member]
         st = B.stats(m)
         st["plan"] = plan_stats(f, mk)
+        st["level"] = level_stats(m)
         st["pit"] = {"tickers": int(m.ticker.nunique()), "from": m.date.min().strftime("%Y-%m-%d"),
                      "to": m.date.max().strftime("%Y-%m-%d")}
         (DATA / f"stats_{mk}.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
         p = st["plan"]
-        print(mk, "members", st["pit"], "\n  base", st["base"], "zone", {k: (v.get("n"), v["win60"], v["mean60"]) for k, v in st["zone"].items()},
-              "\n  dip", {k: (v["n"], v["win20"], v["win20Val"]) for k, v in st["dip"].items()},
-              "\n  plan n", p["n"], "z", p["z"], "reach", p["reach"], p["reachVal"], p["reachYr"], "dd", p["dd"],
+        print(mk, "members", st["pit"], "\n  level", {k: (v["n"], v["win60"], v["mean60"], v["bad30"]) for k, v in st["level"].items()},
+              "\n  plan n", p["n"], "table", p["table"], "\n  reach", p["reach"], p["reachVal"], p["reachYr"], "by vol", p["reachVol"], "dd", p["dd"],
               "\n  hold", p["hold"], "\n  t70", p["t70"], "\n  t50", p["t50"], "\n  half", p["half"], "\n  stop15", p["stop15"])
-
 
 if __name__ == "__main__":
     main()

@@ -271,7 +271,11 @@ const stocks = () => S.data.stocks.filter(s => s.m === S.market);
 const AI_STRONG = 75;
 const TS = { up: ['상승 추세', 'red'], pull: ['상승 추세 속 조정', 'red'], down: ['하락 추세', 'blue'], bounce: ['하락 추세 속 반등', 'blue'], side: ['횡보·전환 구간', ''] };
 const FG = { '탄탄': 'b-ok', '보통': 'b-weak', '주의': 'b-warn' };
-const bzBadge = s => s.bz ? `<span class="badge b-ok">매수 ${s.bz}차 구간</span>` : '';
+// 가격 수준: none(비쌈) / watch(관심 구간, 성적은 평균과 같음) / buy(적정 매수가 아래) / deep(3년 내 최대 낙폭도 넘음)
+const lvlOf = s => s.bz === 3 ? (s.deep ? 'deep' : 'buy') : s.bz ? 'watch' : 'none';
+const bzBadge = s => s.bz === 3 ? (s.deep ? `<span class="badge b-warn">이례적 급락</span>` : `<span class="badge b-ok">적정 매수가 아래</span>`) : s.bz ? `<span class="badge b-weak">관심 구간</span>` : '';
+const idxOf = s => { const k = s.m === 'US' ? 'SP500' : s.t.endsWith('.KQ') ? 'KOSDAQ' : 'KOSPI'; return S.data.markets[s.m].index.find(x => x.k === k) || S.data.markets[s.m].index[0]; };
+const isPanic = s => !!idxOf(s).panic;
 const fgBadge = s => s.fg ? `<span class="badge ${FG[s.fg]}">재무 ${s.fg}</span>` : '';
 const big = (v, cur) => { if (v == null) return '-'; const a = Math.abs(v), sg = v < 0 ? '-' : '';
   if (cur === 'KRW') return sg + (a >= 1e12 ? (a / 1e12).toFixed(a >= 1e13 ? 0 : 1) + '조' : Math.round(a / 1e8).toLocaleString() + '억');
@@ -297,31 +301,32 @@ function row(s, metaHtml, rightHtml) {
 
 /* ---------- 찬스 탭 ---------- */
 function viewHome() {
-  const mk = S.data.markets[S.market], st = mk.stats, Z = st.zone, A = mk.ai, P = st.plan, all = stocks();
-  const panic = mk.index.some(i => i.panic), f = S.homeF;
+  const mk = S.data.markets[S.market], st = mk.stats, L = st.level, A = mk.ai, P = st.plan, Z = st.zone, all = stocks();
+  const main = mk.index[0], panic = !!main.panic, f = S.homeF;
   const upT = s => s.ts === 'up' || s.ts === 'pull';
   const pass = s => f === 'solid' ? s.fg !== '주의' : f === 'up' ? upT(s) : f === 'both' ? (s.fg !== '주의' && upT(s)) : true;
   const list = all.filter(pass);
-  const inZone = list.filter(s => s.bz >= 1).sort((a, b) => b.bz - a.bz || a.db - b.db);
-  const near = list.filter(s => s.bz === 0 && s.db != null && s.db <= 5).sort((a, b) => a.db - b.db);
+  const buy = list.filter(s => s.bz === 3).sort((a, b) => a.d3 - b.d3);
+  const watch = list.filter(s => s.bz === 1 || s.bz === 2).sort((a, b) => a.d3 - b.d3);
   const hot = list.filter(s => s.hz >= 1).sort((a, b) => b.hz - a.hz);
   const sec = (key, arr, fn, n = 6) => arr.slice(0, S.more[key] ? 300 : n).map(fn).join('') +
     (arr.length > n ? `<button class="more" data-more="${key}">${S.more[key] ? '접기' : `${arr.length - n}개 더 보기`}</button>` : '');
   const chip = (k, t) => `<button class="chip ${f === k ? 'on' : ''}" data-homef="${k}">${t}</button>`;
-  const tgt = s => s.tp ? `<div class="sub2 num">목표 <span class="up">+${s.tp[0]}%</span> ~ +${s.tp[1]}%</div>` : '';
-  const zr = (k, name) => { const x = Z[k]; return `<tr><td>${name}</td><td>${x.n ? x.n.toLocaleString() : '-'}</td><td><b>${x.win60}%</b></td><td class="${cls(x.mean60)}">${sign(x.mean60)}</td><td>${sign(x.min60)}</td></tr>`; };
+  const sub = s => `<div class="sub2 num">적정 매수가보다 ${Math.abs(s.d3).toFixed(1)}% 낮음${s.tp ? ` · 목표 <span class="up">+${s.tp[0]}%</span> ~ +${s.tp[1]}%` : ''}</div>`;
+  const lr = (name, x) => x ? `<tr><td>${name}</td><td><b>${x.win60}%</b></td><td class="${cls(x.mean60)}">${sign(x.mean60)}</td><td>${x.bad30}%</td></tr>` : '';
 
-  // 오늘의 판단: AI 강한 신호가 시장 전체에 얼마나 퍼졌는지가 핵심 (이 신호는 종목이 아니라 '시기'를 알려준다)
+  // 오늘의 판단
   const withAi = all.filter(s => s.ai != null), nAi = withAi.filter(s => s.ai >= AI_STRONG).length, shr = withAi.length ? 100 * nAi / withAi.length : 0;
-  const zShr = all.length ? Math.round(100 * all.filter(s => s.bz >= 1).length / all.length) : 0;
   const top = A ? A.all.rows[A.all.rows.length - 1] : null, E = A && A.epi;
   let hero;
   if (A && shr >= 10) hero = ['go', '시장 전체 매수 신호', '시장이 많이 빠졌어요. 나눠서 사기 시작할 만한 시기예요',
-    `전체 종목의 <b>${Math.round(shr)}%</b>에 AI 강한 신호가 떴어요. 이런 시기에 산 종목은 한 달 뒤 <b>${top.up}%</b>가 올라 있었어요${E ? `(신호가 있던 ${E.months}개 달 중 ${E.monthsUp}%가 플러스)` : ''}. 아래 매수 구간 종목 중 깊은 구간(3차)부터 살펴보세요.`];
-  else if (panic) hero = ['fear', '공포 구간', '지수가 고점에서 10% 넘게 빠졌어요',
-    `매수 구간에 들어온 종목이 <b>${zShr}%</b>로 늘었어요. 아직 AI 강한 신호는 ${nAi}개뿐이라 바닥 확인 전이에요. 한 번에 사지 말고 1·2·3차로 나눠 보세요.`];
-  else hero = ['wait', '평소 같은 날', '서두를 이유가 없는 날이에요',
-    `시장 전체 매수 신호는 꺼져 있어요(AI 강한 신호 ${nAi}개). 이런 날은 <b>싸진 종목만 골라서</b>, 적정 매수가 아래에서만 관심을 두세요.${E && E.lastOn ? ` 마지막 시장 전체 신호는 ${E.lastOn.slice(0, 4)}년 ${+E.lastOn.slice(5, 7)}월이었어요.` : ''}`];
+    `전체 종목의 <b>${Math.round(shr)}%</b>에 AI 강한 신호가 떴어요. 이런 시기에 산 종목은 한 달 뒤 <b>${top.up}%</b>가 올라 있었어요${E ? `(신호가 있던 ${E.months}개 달 중 ${E.monthsUp}%가 플러스)` : ''}. 아래 '적정 매수가 아래 종목'부터 살펴보세요.`];
+  else if (panic) hero = ['fear', '시장 급락기', `${main.name}가 고점에서 ${Math.abs(main.dd60).toFixed(0)}% 빠졌어요`,
+    L && L.buyPanic ? `과거 이런 시기에 적정 매수가 아래였던 종목은 3개월 뒤 <b>${L.buyPanic.win60}%</b>가 올라 있었어요(평균 ${sign(L.buyPanic.mean60)}${L.restPanic ? `, 같은 시기 나머지 종목은 ${L.restPanic.win60}%` : ''}). 다만 바닥은 알 수 없어요. AI 강한 신호는 아직 ${nAi}개뿐이니 한 번에 사지 말고 나눠서 사세요.`
+      : '매수 구간에 들어온 종목이 늘어나는 때예요. 한 번에 사지 말고 나눠서 사세요.'];
+  else hero = ['wait', '평온한 시장', '혼자 빠진 종목은 싸 보여도 조심하세요',
+    L && L.buyCalm ? `시장이 멀쩡할 때 적정 매수가 아래로 내려온 종목은 3개월 뒤 <b>${L.buyCalm.win60}%</b>가 올라, 아무 날에 산 것(${(L.anyCalm || L.any).win60}%)과 차이가 없었어요. 그 종목만의 악재일 수 있으니 재무와 뉴스를 먼저 확인하세요. 저점 매수가 뚜렷하게 통한 건 시장 전체가 빠졌을 때였어요${L.buyPanic ? `(${L.buyPanic.win60}%)` : ''}.`
+      : '시장 전체 매수 신호는 꺼져 있어요. 적정 매수가 아래에서만 관심을 두세요.'];
 
   let h = `<div class="hero"><span class="pill ${hero[0]}"><i></i>${hero[1]}</span>
     <div class="ht">${hero[2]}</div><div class="hd">${hero[3]}</div>
@@ -330,17 +335,17 @@ function viewHome() {
       <div style="font-size:12px;color:var(--weak);margin-top:3px">60일 고점 대비 ${sign(i.dd60)}</div></div>`).join('')}</div></div>
     <div class="chips">${chip('all', '전체')}${chip('solid', '재무 주의 제외')}${chip('up', '장기 상승 추세')}${chip('both', '주의 제외 + 상승 추세')}</div>
 
-    <div class="card"><h2>지금 싸진 종목 <span style="color:var(--green)">${inZone.length}</span></h2>
-    <div class="desc">평소 빠지던 폭보다 깊게 내려와 매수 구간에 들어온 종목. 깊은 구간(3차)부터 보여드려요.</div>
-    ${inZone.length ? sec('in', inZone, s => row(s, `${bzBadge(s)} ${fgBadge(s)}${tgt(s)}`)) : `<div class="empty"><b>조건에 맞는 종목이 없어요</b>필터를 '전체'로 바꿔 보세요.</div>`}</div>
+    <div class="card"><h2>적정 매수가 아래 종목 <span style="color:var(--green)">${buy.length}</span></h2>
+    <div class="desc">평소 빠지던 폭의 가장 깊은 5%보다 더 내려온 종목. 많이 내려온 순서예요.</div>
+    ${buy.length ? sec('in', buy, s => row(s, `${bzBadge(s)} ${fgBadge(s)}${sub(s)}`)) : `<div class="empty"><b>조건에 맞는 종목이 없어요</b>필터를 '전체'로 바꿔 보세요.</div>`}</div>
 
-    <div class="card"><h2>곧 매수 구간인 종목 <span style="color:var(--blue)">${near.length}</span></h2>
-    <div class="desc">적정 매수가까지 5% 이내로 남은 종목</div>
-    ${near.length ? sec('near', near, s => row(s, `적정 매수가 <b style="color:var(--text)">${fmtPrice(s.b1 ?? s.c / (1 + s.db / 100), s.m)}</b> ${fgBadge(s)}`,
-        `<div class="price num">${fmtPrice(s.c, s.m)}</div><div class="chg num" style="color:var(--sub)">${s.db.toFixed(1)}% 남음</div>`), 5) : `<div class="empty">해당 종목이 없어요</div>`}</div>`;
+    <div class="card"><h2>관심 구간 종목 <span style="color:var(--blue)">${watch.length}</span></h2>
+    <div class="desc">꽤 빠졌지만 적정 매수가까지는 아직 남은 종목. 여기서 산 과거 성적은 평균과 같았어요.</div>
+    ${watch.length ? sec('near', watch, s => row(s, `적정 매수가 <b style="color:var(--text)">${fmtPrice(s.b3, s.m)}</b> ${fgBadge(s)}`,
+        `<div class="price num">${fmtPrice(s.c, s.m)}</div><div class="chg num" style="color:var(--sub)">${s.d3.toFixed(1)}% 남음</div>`), 5) : `<div class="empty">해당 종목이 없어요</div>`}</div>`;
 
-  if (P) h += `<div class="card"><h2>이 기준대로 샀다면</h2>
-    <div class="desc">매수 구간에 들어온 다음 날 사서 '보수적 목표'에 팔았을 때. ${P.n.toLocaleString()}번, 거래비용 ${P.cost}% 포함</div>
+  if (P) h += `<div class="card"><h2>적정 매수가에 샀다면</h2>
+    <div class="desc">적정 매수가 아래로 내려온 다음 날 사서 '보수적 목표'에 팔았을 때. ${P.n.toLocaleString()}번, 거래비용 ${P.cost}% 포함</div>
     <div class="st3"><div><div class="v num">${P.t70.win}%</div><div class="k">이익으로 끝남</div></div>
       <div><div class="v num ${cls(P.t70.mean)}">${sign(P.t70.mean)}</div><div class="k">평균 수익<br>(약 ${P.t70.days}거래일)</div></div>
       <div><div class="v num dn">${sign(P.dd[0])}</div><div class="k">보유 중<br>보통 이만큼 하락</div></div></div>
@@ -348,12 +353,12 @@ function viewHome() {
       <table class="t num" style="margin:0 -14px 10px;width:calc(100% + 28px)"><tr><th>파는 방법</th><th>이익 비율</th><th>평균 수익</th><th>나쁜 10%</th></tr>
         ${[['보수적 목표에 매도', P.t70], ['기본 목표에 매도', P.t50], ['절반만 매도', P.half], ['3개월 그냥 보유', P.hold], ['손절 -15% 추가', P.stop15]].map(([n, x]) =>
           `<tr><td>${n}</td><td><b>${x.win}%</b></td><td class="${cls(x.mean)}">${sign(x.mean)}</td><td>${sign(x.bad10)}</td></tr>`).join('')}</table>
-      <b>읽는 법</b> 목표가에 팔면 이기는 횟수는 늘지만 평균 수익은 줄어요(크게 오르는 종목을 일찍 팔게 돼서). 손절을 넣으면 성적이 오히려 나빠졌어요. 빠졌다가 회복하는 경우가 많았기 때문이에요.
-      <table class="t num" style="margin:12px -14px 10px;width:calc(100% + 28px)"><tr><th>구간</th><th>횟수</th><th>3개월 뒤 상승</th><th>평균</th><th>중간 최저</th></tr>
-        ${zr('b1', '매수 1차')}${zr('b2', '매수 2차')}${zr('b3', '매수 3차')}
-        <tr><td>아무 날</td><td>-</td><td>${Z.base.win60}%</td><td class="${cls(Z.base.mean60)}">${sign(Z.base.mean60)}</td><td>${sign(Z.base.min60)}</td></tr></table>
-      깊은 구간일수록 성적이 좋았지만 '아무 날'과의 차이는 크지 않아요. ${st.pit ? `그 당시 실제 대형주였던 ${st.pit.tickers}개 종목 기준(${st.pit.from.slice(0, 4)}년~)이라, 지금은 밀려난 종목의 성적도 들어 있어요.` : ''}
-      ${S.market === 'KR' ? '<br><b>국내 주식은 저점 매수 성적이 미국보다 뚜렷하게 낮아요.</b> 3개월 그냥 보유하면 절반도 오르지 못했어요.' : ''}</div></details></div>`;
+      <b>읽는 법</b> 목표가에 팔면 이기는 횟수는 늘지만 평균 수익은 줄어요(크게 오르는 종목을 일찍 팔게 돼서). 손절을 넣으면 성적이 오히려 나빠졌어요.
+      ${L ? `<table class="t num" style="margin:12px -14px 10px;width:calc(100% + 28px)"><tr><th>그날의 가격 수준</th><th>3개월 뒤 상승</th><th>평균</th><th>30%↑ 손실</th></tr>
+        ${lr('아무 날', L.any)}${lr('관심 구간 (얕은)', L.w1)}${lr('관심 구간 (깊은)', L.w2)}${lr('적정 매수가 아래', L.buy)}${lr('이례적 급락', L.deep)}
+        ${lr('시장 급락기 + 적정 매수가 아래', L.buyPanic)}${lr('시장 급락기 + 그 밖의 종목', L.restPanic)}${lr('평온한 시장 + 적정 매수가 아래', L.buyCalm)}${lr('평온한 시장 + 아무 날', L.anyCalm)}</table>
+      <b>가장 중요한 결과</b> 관심 구간은 아무 날과 차이가 없었고, 적정 매수가 아래부터 성적이 나아졌어요. 그리고 그 효과의 대부분은 <b>시장 전체가 빠진 시기</b>에 나왔어요. 시장이 멀쩡한데 혼자 빠진 종목은 평균 수준이었어요.` : ''}
+      ${st.pit ? ` 그 당시 실제 대형주였던 ${st.pit.tickers}개 종목 기준(${st.pit.from.slice(0, 4)}년~)이에요.` : ''}</div></details></div>`;
 
   if (A) { const ais = list.filter(s => s.ai >= AI_STRONG).sort((a, b) => b.ai - a.ai || b.bz - a.bz);
     h += `<div class="card"><h2>AI 강한 신호 종목 <span style="color:var(--red)">${ais.length}</span></h2>
@@ -445,7 +450,7 @@ function allList() {
   const q = S.q.trim().toLowerCase().replace(/\s+/g, ''), f = S.allFilter;
   const hit = s => (s.n + '|' + s.t + '|' + (s.k || '')).toLowerCase().replace(/\s+/g, '').includes(q);
   let list = q ? S.data.stocks.filter(hit) : stocks();      // 검색은 국내·미국 구분 없이 전체에서 찾는다
-  if (f === 'dip') list = list.filter(s => s.bz >= 1); else if (f === 'solid') list = list.filter(s => s.fg !== '주의'); else if (f === 'up') list = list.filter(s => s.turn && s.turn.dir === 'up' && s.turn.still);
+  if (f === 'dip') list = list.filter(s => s.bz === 3); else if (f === 'solid') list = list.filter(s => s.fg !== '주의'); else if (f === 'up') list = list.filter(s => s.turn && s.turn.dir === 'up' && s.turn.still);
   else if (f === 'dn') list = list.filter(s => s.turn && s.turn.dir === 'dn' && s.turn.still); else if (f === 'hot') list = list.filter(s => s.hot);
   else if (f === 'fall') list = [...list].sort((a, b) => a.dd60 - b.dd60);
   return (list.slice(0, 120).map(s => row(s, f === 'fall' ? `60일 고점 대비 ${sign(s.dd60)} · ${s.trend}` : statusMeta(s))).join('')
@@ -456,7 +461,7 @@ function viewAll() {
   const f = S.allFilter, chip = (k, t) => `<button class="chip ${f === k ? 'on' : ''}" data-filter="${k}">${t}</button>`;
   return `<div class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8b95a1" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="q" placeholder="종목명 또는 코드 검색 (예: 삼성전자, 테슬라, TSLA)" value="${esc(S.q)}" autocomplete="off"></div>
-    <div class="chips">${chip('all', '전체')}${chip('dip', '매수 구간')}${chip('solid', '재무 주의 제외')}${chip('up', '상승 전환')}${chip('dn', '하락 전환')}${chip('hot', '과열')}${chip('fall', '낙폭 큰 순')}</div>
+    <div class="chips">${chip('all', '전체')}${chip('dip', '적정 매수가 아래')}${chip('solid', '재무 주의 제외')}${chip('up', '상승 전환')}${chip('dn', '하락 전환')}${chip('hot', '과열')}${chip('fall', '낙폭 큰 순')}</div>
     <div class="card" style="padding-top:8px" id="alllist">${allList()}</div>`;
 }
 /* ---------- 환율 ---------- */
@@ -542,7 +547,7 @@ function drawFx(hover) {
     g.fillStyle = '#191f28'; g.beginPath(); g.roundRect(tx, 0, tw, 20, 6); g.fill(); g.fillStyle = '#fff'; g.textAlign = 'left'; g.fillText(txt, tx + 7, 10.5); }
 }
 const disclaimer = () => `<footer class="dis">개인 참고용 통계 도구이며 투자 권유가 아닙니다. 과거 통계는 미래 수익을 보장하지 않습니다.
-  과거 성적은 '그 당시 실제 대형주였던 종목' 기준으로 계산했지만, 상장폐지·인수합병으로 시세가 사라진 종목은 빠져 있어 실제는 이보다 조금 낮을 수 있습니다. 시세는 전일 종가 기준입니다.</footer>`;
+  과거 성적은 '그 당시 실제 대형주였던 종목' 기준으로 계산했지만, 상장폐지·인수합병으로 시세가 사라진 종목은 빠져 있어 실제는 이보다 조금 낮을 수 있습니다. 시세는 야후 파이낸스의 전일 종가 기준이며, 국내 주식은 야간 거래가 반영된 증권 앱 가격과 1~2% 다를 수 있습니다.</footer>`;
 
 function render() {
   const mk = S.data.markets[S.market];
@@ -595,30 +600,27 @@ function planRows(d) {
   add('과열 1단계', p.s[0], '#ffc078', '상위 20% · 일부 차익 실현 검토', 'h1');
   add('최근 6개월 고점', p.hi, '#8b95a1', '직전 고점 · 1차 목표로 보는 자리', 'hi');
   if (a) add('증권사 평균 목표가', a.mean, '#8b5cf6', `애널리스트 ${a.n}명 · ${won2(a.lo, d.m)} ~ ${won2(a.hi, d.m)}`, 'tg');
-  add('매수 1차', p.b[0], '#63d4a4', `고점 대비 -${p.dq[0]}% · 평소 눌림의 깊은 20%`, 'b1');
-  add('매수 2차', p.b[1], '#03b26c', `고점 대비 -${p.dq[1]}% · 깊은 10%`, 'b2');
-  add('매수 3차', p.b[2], '#028a54', `고점 대비 -${p.dq[2]}% · 깊은 5%`, 'b3');
+  add('관심 구간 시작', p.b[0], '#63d4a4', `고점 대비 -${p.dq[0]}% · 평소 눌림의 깊은 20% (성적은 평균과 같음)`, 'b1');
+  add('관심 구간 (깊은 10%)', p.b[1], '#03b26c', `고점 대비 -${p.dq[1]}%`, 'b2');
+  add('적정 매수가', p.b[2], '#028a54', `고점 대비 -${p.dq[2]}% · 깊은 5%`, 'b3');
   add('3년 내 최대 낙폭 수준', p.floor, '#191f28', `고점 대비 -${p.dmax}% · 이보다 깊으면 이례적`, 'fl');
   rows.push({ label: '현재가', price: d.c, kind: 'now' });
   return rows.sort((x, y) => y.price - x.price || (x.kind === 'now' ? 1 : -1));
 }
 const won2 = (v, m) => v == null ? '-' : fmtPrice(v, m);
 function ruler(d) {
-  const p = d.plan, T = p.t || [], inz = d.c <= p.b[0], end = T[1] || p.hi;
-  const pts = (inz ? [p.b[2], d.c, end] : [p.b[2], p.b[0], d.c, end]).filter(v => v);
-  let lo = Math.min(...pts), hi = Math.max(...pts); const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
+  const p = d.plan, T = p.t || [], b = p.b[2], inz = d.c <= b, showT = T[1] && T[1] > d.c * 1.01;
+  const pts = [b, d.c, showT ? T[1] : null, inz ? null : p.b[0]].filter(v => v);
+  let lo = Math.min(...pts), hi = Math.max(...pts); const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
   const X = v => Math.max(0, Math.min(100, 100 * (v - lo) / (hi - lo)));
   const lab = (v, t, al) => `<span class="lb" style="${al === 'r' ? `right:${100 - X(v)}%;text-align:right` : al === 'c' ? `left:${X(v)}%;transform:translateX(-50%);text-align:center` : `left:${X(v)}%`}">${t}<b class="num">${fmtPrice(v, d.m)}</b></span>`;
-  // 초록 = 매수 구간(구간 안이면 현재가까지), 주황 = 목표가 구간. 글자는 서로 겹치지 않을 때만 보여준다.
-  const gEnd = X(inz ? d.c : p.b[0]), sStart = T[0] ? Math.max(X(T[0]), gEnd + 2) : 100;
-  let labs = '';
-  if (!inz) labs += lab(p.b[0], '적정 매수가', gEnd > 28 ? 'r' : 'l');
-  else labs += lab(p.b[2], '매수 3차', 'l');
-  if (T[0]) { const far = X(T[1]) - X(T[0]) >= 30, room = X(T[0]) - (inz ? X(p.b[2]) : gEnd) >= 30;
-    labs += (far && room ? lab(T[0], '보수적 목표', 'c') : '') + lab(T[1], far && room ? '기본 목표' : '목표가 (기본)', 'r'); }
+  // 초록 = 적정 매수가 아래(구간 안이면 현재가까지), 주황 = 목표가 구간. 글자는 겹치지 않을 때만.
+  const gEnd = X(inz ? d.c : b), t0 = showT ? Math.max(X(Math.max(T[0], d.c)), gEnd + 2) : 100;
+  let labs = inz ? '' : lab(b, '적정 매수가', gEnd > 28 ? 'r' : 'l');
+  if (showT) { const room = X(T[1]) - X(T[0]) >= 30 && X(T[0]) - (inz ? 0 : gEnd) >= 26 && T[0] > d.c;
+    labs += (room ? lab(T[0], '보수적 목표', 'c') : '') + lab(T[1], room ? '기본 목표' : '목표가 (기본)', 'r'); }
   return `<div class="ruler"><div class="trk">
-    <i class="zb" style="width:${gEnd}%"></i>${T[0] ? `<i class="zs" style="width:${100 - sStart}%"></i>` : ''}
-    ${[p.b[1], p.b[2], inz ? null : T[1]].map(v => v && X(v) > 1 && X(v) < 99 ? `<i class="tk" style="left:${X(v)}%"></i>` : '').join('')}
+    <i class="zb" style="width:${gEnd}%"></i>${showT ? `<i class="zs" style="width:${100 - t0}%"></i>` : ''}
     <span class="now num" style="left:${Math.max(14, Math.min(86, X(d.c)))}%">현재 ${fmtPrice(d.c, d.m)}</span><i class="pin" style="left:${X(d.c)}%"></i>${labs}
   </div></div>`;
 }
@@ -626,12 +628,18 @@ function renderDetail() {
   const d = D, mk = S.data.markets[d.m], st = mk.stats, fav = S.fav.includes(d.t), p = d.plan, f = d.fund, Z = st.zone, P = st.plan, A = mk.ai;
   const star = `<svg viewBox="0 0 24 24" fill="${fav ? '#ffc342' : 'none'}" stroke="${fav ? '#ffc342' : '#b0b8c1'}" stroke-width="2" stroke-linejoin="round"><path d="m12 2.5 2.9 6.2 6.6.8-4.9 4.6 1.3 6.6L12 17.4l-5.9 3.3 1.3-6.6L2.5 9.5l6.6-.8z"/></svg>`;
   const ts = TS[d.tr.s], tst = st.trend[d.tr.s], strongAi = d.ai >= AI_STRONG;
-  // 한 줄 결론
+  // 한 줄 결론: 가격 수준(관심/적정 매수가 아래/이례적 급락) x 시장 상황(급락기/평온)
+  const L = st.level, lv = lvlOf(d), pn = isPanic(d), inz = p && d.c <= p.b[2];
   let call = ['', '가격 구간을 계산할 수 없어요', '상장한 지 3년이 안 돼서 평소 등락 폭을 알 수 없어요.'];
-  if (p) { const below = (100 * (1 - p.b[0] / d.c)).toFixed(1);
-    call = p.bz ? ['good', `매수 ${p.bz}차 구간이에요`, `이 종목 기준으로 싸진 가격대예요. 더 빠질 수 있으니 <b>나눠서 사는 구간</b>으로 보세요.${p.ddp ? ` 사고 나서 보통 <b>${sign(p.ddp[0])}</b>까지는 더 빠졌어요.` : ''}`]
-      : p.hz ? ['warn', '많이 오른 구간이에요', `새로 사기엔 부담스러운 자리예요. 적정 매수가는 <b>${fmtPrice(p.b[0], d.m)}</b>(지금보다 -${below}%)예요.`]
-      : ['', '기다리는 구간이에요', `<b>${fmtPrice(p.b[0], d.m)}</b> 아래로 내려오면 매수 구간이에요. 지금보다 <b>-${below}%</b> 남았어요.`]; }
+  if (p) { const gap = Math.abs(100 * (d.c / p.b[2] - 1)).toFixed(1), base = L ? (L.anyCalm || L.any).win60 : null;
+    if (!inz) call = p.hz ? ['warn', '많이 오른 구간이에요', `새로 사기엔 부담스러운 자리예요. 적정 매수가는 <b>${fmtPrice(p.b[2], d.m)}</b>(지금보다 -${gap}%)예요.`]
+      : ['', lv === 'watch' ? '꽤 빠졌지만 아직 적정 매수가 위예요' : '기다리는 구간이에요',
+         `적정 매수가는 <b>${fmtPrice(p.b[2], d.m)}</b>예요. 지금보다 <b>-${gap}%</b> 더 내려와야 해요.${lv === 'watch' ? ' 이 정도 빠진 자리에서 산 과거 성적은 아무 날과 같았어요.' : ''}`];
+    else { const x = L && L[(lv === 'deep' ? 'deep' : 'buy') + (pn ? 'Panic' : 'Calm')];
+      call = [pn ? 'good' : lv === 'deep' ? 'warn' : '', lv === 'deep' ? '평소 범위를 벗어난 급락이에요' : '적정 매수가 아래예요',
+        `적정 매수가 ${fmtPrice(p.b[2], d.m)}보다 <b>${gap}% 낮아요</b>.${lv === 'deep' ? ' 최근 3년 중 가장 깊었던 낙폭도 넘었어요.' : ''}` + (!x ? '' : pn
+          ? ` 지금처럼 시장 전체가 빠진 시기에는 이런 종목의 <b>${x.win60}%</b>가 3개월 뒤 올라 있었어요(평균 ${sign(x.mean60)}). 바닥은 알 수 없으니 나눠서 사세요.`
+          : ` 다만 지금은 <b>시장은 멀쩡한데 이 종목만 빠진 경우</b>예요. 이럴 때는 3개월 뒤 ${x.win60}%가 올라 아무 날(${base}%)과 비슷했고, 30% 넘게 손실 난 경우가 ${x.bad30}%였어요. 악재가 있는지 먼저 확인하세요.`)]; } }
   const fgTag = !f || !f.grade ? '' : `<span class="tag ${f.grade === '주의' ? 'w' : f.grade === '탄탄' ? 'g' : ''}">재무<b>${f.grade}</b></span>`;
   let h = `<div class="dbar"><button data-act="back" aria-label="뒤로"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg></button>
     <button data-act="fav" aria-label="관심 종목">${star}</button></div>
@@ -643,31 +651,33 @@ function renderDetail() {
     ${p ? ruler(d) : ''}
     ${d.move ? moveCard(d) : ''}
     <div class="chartwrap"><canvas id="cv" height="300"></canvas>
-      <div class="legend"><span><i style="background:#fe9800"></i>20일선</span><span><i style="background:#8b5cf6"></i>50일선</span><span><i style="background:#8b95a1"></i>200일선</span><span><i style="background:#03b26c;height:8px;opacity:.35"></i>매수 구간</span><span><i style="background:#f76707"></i>목표가</span></div>
+      <div class="legend"><span><i style="background:#fe9800"></i>20일선</span><span><i style="background:#8b5cf6"></i>50일선</span><span><i style="background:#8b95a1"></i>200일선</span><span><i style="background:#03b26c;height:8px;opacity:.35"></i>적정 매수가 아래</span><span><i style="background:#f76707"></i>목표가</span></div>
       <div class="ranges">${[[60, '3개월'], [120, '6개월'], [260, '1년']].map(([n, t]) => `<button data-range="${n}" class="${range === n ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
 
-  // 매수·매도 계획
-  if (p) { const own = p.own, T = p.t, pc = v => sign(+(100 * (v / d.c - 1)).toFixed(1));
+  // 매수·매도 계획: '사는 가격'과 '파는 가격'을 따로 보여준다 (섞어서 정렬하면 산 값보다 싸게 파는 것처럼 보인다)
+  if (p) { const own = p.own, T = p.t, b3 = p.b[2], pc = v => sign(+(100 * (v / d.c - 1)).toFixed(1));
     const pl = (col, name, desc, price, sub, subCls = '') => `<div class="pl"><i class="sw" style="background:${col}"></i><span class="nm">${name}<small>${desc}</small></span>
       <span class="pr num">${fmtPrice(price, d.m)}<small class="${subCls}" style="${subCls ? '' : 'color:var(--weak)'}">${sub}</small></span></div>`;
+    const hd = t => `<div style="padding:14px 20px 6px;font-size:13px;font-weight:700;color:var(--sub);border-top:8px solid var(--bg)">${t}</div>`;
     h += `<div class="card"><h2>어디서 사고 어디서 팔까</h2>
-      <div class="desc">이 종목이 최근 3년간 고점에서 빠지던 폭과, 비슷한 상황에서 실제로 반등한 폭으로 잡은 가격이에요.</div>
-      ${(() => { const rows = [];
-        if (T && P) rows.push([T[1], pl('#f76707', '기본 목표', `과거 ${P.reach[1]}%가 3개월 안에 도달`, T[1], `매수가 대비 +${p.tp[1]}%`, 'up')],
-                              [T[0], pl('#ffa94d', '보수적 목표', `과거 ${P.reach[0]}%가 3개월 안에 도달`, T[0], `매수가 대비 +${p.tp[0]}%`, 'up')]);
-        rows.push([d.c + 1e-9, `<div class="pl" style="background:#f2f4f6"><i class="sw" style="background:var(--text)"></i><span class="nm">현재가</span><span class="pr num">${fmtPrice(d.c, d.m)}</span></div>`]);
-        [['#63d4a4', '적정 매수가 (1차)', 0, '평소 눌림의 깊은 20%'], ['#03b26c', '추가 매수 (2차)', 1, '깊은 10%'], ['#028a54', '추가 매수 (3차)', 2, '깊은 5%']].forEach(([col, nm, i, t]) =>
-          rows.push([p.b[i], pl(col, nm, `고점 대비 -${p.dq[i]}% · ${t}`, p.b[i], p.b[i] >= d.c ? '지금이 이보다 싸요' : `현재가 대비 ${pc(p.b[i])}`)]));
-        return rows.sort((x, y) => y[0] - x[0]).map(r => r[1]).join(''); })()}
-      ${T && P ? `<div class="st3" style="padding-top:14px"><div><div class="v num">${P.t70.win}%</div><div class="k">보수적 목표에 팔면<br>이익으로 끝남</div></div>
+      <div class="desc">이 종목이 최근 3년간 고점에서 빠지던 폭과, 변동성이 비슷했던 종목들이 실제로 반등한 폭으로 잡은 가격이에요.</div>
+      ${hd('사는 가격')}
+      ${inz ? pl('var(--text)', '지금 가격', `적정 매수가 ${fmtPrice(b3, d.m)}보다 낮아요`, d.c, `${Math.abs(100 * (d.c / b3 - 1)).toFixed(1)}% 낮음`, 'dn')
+              + (p.deep ? `<div class="pl"><i class="sw" style="background:#d9480f"></i><span class="nm">더 아래 기준선이 없어요<small>최근 3년 최대 낙폭 수준(${fmtPrice(p.floor, d.m)})도 이미 넘었어요</small></span></div>`
+                        : pl('#028a54', '더 빠지면 볼 가격', `최근 3년 최대 낙폭 수준 · 고점 대비 -${p.dmax}%`, p.floor, `현재가 대비 ${pc(p.floor)}`))
+            : pl('#028a54', '적정 매수가', `고점 대비 -${p.dq[2]}% · 평소 눌림의 가장 깊은 5%`, b3, `현재가 대비 ${pc(b3)}`)
+              + `<div class="pl" style="background:#f9fafb"><i class="sw" style="background:var(--text)"></i><span class="nm">현재가</span><span class="pr num">${fmtPrice(d.c, d.m)}</span></div>`}
+      ${T && P ? hd(`파는 가격 <span style="font-weight:500">· ${inz ? '지금 가격' : '적정 매수가'}에 샀을 때</span>`)
+          + pl('#ffa94d', '보수적 목표', `비슷한 사례의 ${P.reach[0]}%가 3개월 안에 도달`, T[0], `매수가 대비 +${p.tp[0]}%`, 'up')
+          + pl('#f76707', '기본 목표', `비슷한 사례의 ${P.reach[1]}%가 3개월 안에 도달`, T[1], `매수가 대비 +${p.tp[1]}%`, 'up')
+          + `<div class="st3" style="padding-top:14px"><div><div class="v num">${P.t70.win}%</div><div class="k">보수적 목표에 팔면<br>이익으로 끝남</div></div>
         <div><div class="v num dn">${sign(p.ddp[0])}</div><div class="k">사고 나서<br>보통 이만큼 하락</div></div>
         <div><div class="v num dn">${sign(p.ddp[2])}</div><div class="k">나쁜 경우<br>(10번 중 1번)</div></div></div>
-      <div class="note" style="margin-top:8px"><b>목표가는 매수 기준가 ${fmtPrice(p.base, d.m)}에서 계산했어요.</b> ${p.bz ? '지금 가격' : '적정 매수가'}에 샀다고 보고, 이 종목의 변동성(하루 ±${(d.tr.vol * 100).toFixed(1)}%)에 맞춘 값이에요.
+      <div class="note" style="margin-top:8px">목표가와 하락폭은 <b>변동성이 이 종목과 비슷했던(하루 ±${(d.tr.vol * 100).toFixed(1)}%) 과거 사례</b>에서 가져왔어요.
         목표가에 팔면 이기는 횟수는 늘지만(3개월 보유 ${P.hold.win}% → ${P.t70.win}%), 평균 수익은 줄어요(${sign(P.hold.mean)} → ${sign(P.t70.mean)}). 오래 들고 갈 종목이면 절반만 파는 방법도 있어요(${P.half.win}%, ${sign(P.half.mean)}). 거래비용 ${P.cost}% 포함.</div>` : ''}
       <details class="fold"><summary>이 종목의 과거 기록과 다른 가격대</summary><div class="in">
-        ${own.n >= 3 ? `이 종목은 1차 구간에 들어온 ${own.n}번 중 <b>${own.win}번(${Math.round(100 * own.win / own.n)}%)</b> 3개월 뒤 올라 있었고 평균 ${sign(own.mean)}, 그 사이 보통 최고 ${sign(own.max)} · 최저 ${sign(own.min)}였어요.<br>` : '이 종목은 매수 구간 진입 기록이 적어요.<br>'}
-        ${d.c < p.floor ? `<b>주의:</b> 최근 3년 중 가장 깊었던 낙폭보다 더 빠졌어요. 평소와 다른 일이 벌어지고 있다는 뜻이라 가격 구간만 믿기 어려워요.<br>` : ''}
-        <div style="margin:8px -14px 0">${planRows(d).filter(r => !['b1', 'b2', 'b3', 'now'].includes(r.kind)).map(r => `<div class="lad" style="padding:10px 14px"><span class="dot" style="background:${r.color}"></span><span class="nm">${r.label}<small>${r.desc}</small></span>
+        ${own.n >= 3 ? `이 종목은 관심 구간에 들어온 ${own.n}번 중 <b>${own.win}번(${Math.round(100 * own.win / own.n)}%)</b> 3개월 뒤 올라 있었고 평균 ${sign(own.mean)}, 그 사이 보통 최고 ${sign(own.max)} · 최저 ${sign(own.min)}였어요.<br>` : '이 종목은 과거 진입 기록이 적어요.<br>'}
+        <div style="margin:8px -14px 0">${planRows(d).filter(r => !['b3', 'now'].includes(r.kind)).map(r => `<div class="lad" style="padding:10px 14px"><span class="dot" style="background:${r.color}"></span><span class="nm">${r.label}<small>${r.desc}</small></span>
             <span><div class="pr num">${fmtPrice(r.price, d.m)}</div><div class="ds num">현재가 대비 ${pc(r.price)}</div></span></div>`).join('')}</div></div></details></div>`; }
 
   // 추세
@@ -703,7 +713,7 @@ function renderDetail() {
         <div style="padding:10px"><div class="k">목표가 여력</div><div class="v num ${f.analyst ? cls(f.analyst.up) : ''}" style="font-size:15px">${f.analyst ? sign(f.analyst.up) : '-'}</div><div class="h">${f.analyst ? '증권사 ' + f.analyst.n + '곳' : ''}</div></div></div>
       <div class="note" style="margin-top:0"><b>재무가 탄탄하다고 더 오르지는 않았어요.</b> 최근 3년 검증에서 등급별 3개월 수익률은 차이가 없었어요.
         다만 적자이거나 이자를 감당하기 어려운 기업은 빠질 때 더 깊게 빠졌어요(나쁜 10%의 경우 ${d.m === 'US' ? '-26% 대 -20%' : '-33% 대 -29%'}). 이 등급은 수익 신호가 아니라 <b>위험 점검</b>으로 쓰세요.
-        야후 파이낸스 연간 재무제표 기준(${f.asof} 수집)이며 소송·규제·일회성 손익은 반영되지 않아요.</div></div>`; }
+        ${f.analyst && f.analyst.up > 60 ? '<b>증권사 목표가 여력이 유난히 커요.</b> 주가가 급락한 직후라 목표가가 아직 조정되지 않았을 수 있으니 그대로 믿지 마세요. ' : ''}야후 파이낸스 연간 재무제표 기준(${f.asof} 수집)이며 소송·규제·일회성 손익은 반영되지 않아요.</div></div>`; }
 
   // AI
   const ar = aiRow(d.m, 'all', d.ai);
@@ -713,7 +723,7 @@ function renderDetail() {
       <div class="note">${strongAi
         ? `<b>같은 수준의 신호는 과거에 ${ar.up}% 올랐어요.</b> 평균 ${sign(ar.mean)}, 해마다 ${ar.yMin}~${ar.yMax}%로 차이가 있었어요.${E ? ` 이 신호는 주로 시장 전체가 급락한 시기에 한꺼번에 뜨기 때문에, 이 종목만의 호재라기보다 '지금이 살 만한 시기'라는 뜻에 가까워요.` : ''}`
         : `<b>이 구간은 과거에 평균과 차이가 없었어요.</b> 실제 상승 비율 ${ar.up}%(전체 평균 ${A.base}%). 사라는 뜻도 팔라는 뜻도 아니에요.`}</div></div>`; }
-  h += disclaimer() + `<div class="cta"><div class="ci">${p ? `적정 매수가<b class="num">${fmtPrice(p.b[0], d.m)}</b>` : `현재가<b class="num">${fmtPrice(d.c, d.m)}</b>`}</div>
+  h += disclaimer() + `<div class="cta"><div class="ci">${p ? `적정 매수가<b class="num">${fmtPrice(p.b[2], d.m)}</b>` : `현재가<b class="num">${fmtPrice(d.c, d.m)}</b>`}</div>
     <button data-act="fav" class="${fav ? 'on' : ''}">${fav ? '관심 종목에서 빼기' : '관심 종목에 담기'}</button></div>`;
   $('#detail').innerHTML = h;
   drawChart();
@@ -734,10 +744,10 @@ function drawChart(hover) {
   const X = i => padL + (i - s0 + 0.5) * cw, Y = v => top + (hi - v) / (hi - lo) * ph;
   g.font = '11px "Pretendard Variable",sans-serif'; g.textBaseline = 'middle';
   if (P) { const band = (a, b, col) => { if (a == null || b == null) return; const y1 = Math.max(top, Y(Math.max(a, b))), y2 = Math.min(top + ph, Y(Math.min(a, b))); if (y2 > y1) { g.fillStyle = col; g.fillRect(padL, y1, W - padL - padR, y2 - y1); } };
-    band(P.b[0], P.b[1], 'rgba(3,178,108,.10)'); band(P.b[1], P.b[2], 'rgba(3,178,108,.18)'); band(P.b[2], Math.max(lo, P.floor || lo), 'rgba(3,178,108,.27)');
+    band(P.b[0], P.b[2], 'rgba(3,178,108,.07)'); band(P.b[2], Math.max(lo, P.floor || lo), 'rgba(3,178,108,.22)');
     const ln = (v, col, t) => { if (!v || v < lo || v > hi) return; g.strokeStyle = col; g.setLineDash([4, 3]); g.lineWidth = 1; g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]);
       g.fillStyle = col; g.font = '700 10.5px "Pretendard Variable",sans-serif'; g.textAlign = 'left'; g.fillText(t, padL + 3, Y(v) - 7); };
-    ln(P.b[0], '#03b26c', '매수 1차'); ln(P.b[1], '#03b26c', '2차'); ln(P.b[2], '#028a54', '3차'); if (P.t) { const lr = (v, t) => { if (!v || v < lo || v > hi) return; g.strokeStyle = '#f76707'; g.setLineDash([4, 3]); g.lineWidth = 1; g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]); g.fillStyle = '#f76707'; g.font = '700 10.5px "Pretendard Variable",sans-serif'; g.textAlign = 'right'; g.fillText(t, W - padR - 4, Y(v) - 7); }; lr(P.t[0], '보수적 목표'); lr(P.t[1], '기본 목표'); g.font = '11px "Pretendard Variable",sans-serif'; } else ln(P.s[0], '#ff922b', '과열 1단계');
+    ln(P.b[0], '#7cc9a6', '관심 구간'); ln(P.b[2], '#028a54', '적정 매수가'); if (P.t) { const lr = (v, t) => { if (!v || v < lo || v > hi) return; g.strokeStyle = '#f76707'; g.setLineDash([4, 3]); g.lineWidth = 1; g.beginPath(); g.moveTo(padL, Y(v)); g.lineTo(W - padR, Y(v)); g.stroke(); g.setLineDash([]); g.fillStyle = '#f76707'; g.font = '700 10.5px "Pretendard Variable",sans-serif'; g.textAlign = 'right'; g.fillText(t, W - padR - 4, Y(v) - 7); }; lr(P.t[0], '보수적 목표'); lr(P.t[1], '기본 목표'); g.font = '11px "Pretendard Variable",sans-serif'; } else ln(P.s[0], '#ff922b', '과열 1단계');
     g.font = '11px "Pretendard Variable",sans-serif'; }
   for (let k = 0; k <= 3; k++) { const v = lo + (hi - lo) * k / 3, y = Y(v);
     g.strokeStyle = '#f2f4f6'; g.lineWidth = 1; g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke();

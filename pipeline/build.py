@@ -374,15 +374,18 @@ def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, p
                         "max": pct(own.fwd_max60.median()) if len(own) else None,
                         "min": pct(own.fwd_min60.median()) if len(own) else None},
                 "entries": [{"d": r.date.strftime("%Y-%m-%d"), "r60": pct(r.fwd60)} for r in d[d.bz1_evt].tail(8).itertuples()]}
-    if plan is not None and pl and last.vol60 == last.vol60 and plan["b"][0]:
-        # 매도 목표가: 매수 기준가(현재가와 1차 매수가 중 낮은 쪽)에서, 이 종목 변동성에 맞춘 반등폭만큼 위
-        # 보수적 = 과거 사례의 약 70%가 60일 안에 도달한 폭 / 기본 = 약 50%가 도달한 폭  (pit.plan_stats 로 검증)
-        base = min(float(last.close), plan["b"][0])
-        sc = float(last.vol60) * math.sqrt(pl["h"])
+    if plan is not None:
+        plan["deep"] = bool(last.depth >= last.dmax)         # 최근 3년 중 가장 깊었던 낙폭을 넘어섬
+    if plan is not None and pl and pl.get("table") and last.vol60 == last.vol60 and plan["b"][2]:
+        # 적정 매수가 = 평소 눌림의 깊은 5% 지점(b[2]). 검증에서 이 깊이부터만 평균보다 나은 성적이 나왔다.
+        # 목표가 = 매수 기준가(현재가와 적정 매수가 중 낮은 쪽) x (1 + 변동성이 비슷했던 과거 사례의 반등폭)
+        tb, v = pl["table"], float(last.vol60)
+        base = min(float(last.close), plan["b"][2])
+        up = [float(np.interp(v, tb["vol"], tb[k])) for k in ("q30", "q50")]
         plan["base"] = num(base, nd)
-        plan["t"] = [num(base * (1 + z * sc), nd) for z in pl["z"]]
-        plan["tp"] = [pct(z * sc) for z in pl["z"]]
-        plan["ddp"] = [pct(max(z * sc, -0.95)) for z in pl["zdd"]]      # 보유 중 최저점: 보통 / 나쁜 25% / 나쁜 10%
+        plan["t"] = [num(base * (1 + u), nd) for u in up]
+        plan["tp"] = [pct(u) for u in up]
+        plan["ddp"] = [pct(max(float(np.interp(v, tb["vol"], tb[k])), -0.95)) for k in ("d50", "d25", "d10")]
     run = int((d.tstate != last.tstate)[::-1].cumsum().eq(0).sum())        # 지금 추세 상태가 며칠째인지
     tr = {"s": last.tstate, "days": run, "vol": num(last.vol60, 4)}
     fund = fund_block(meta["ticker"], float(last.close))
@@ -398,6 +401,8 @@ def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, p
                "bz": None if plan is None else plan["bz"], "hz": None if plan is None else plan["hz"],
                "db": None if plan is None or not plan["b"][0] else pct(last.close / plan["b"][0] - 1),
                "b1": None if plan is None else plan["b"][0], "tp": None if plan is None else plan.get("tp"),
+               "b3": None if plan is None else plan["b"][2], "deep": None if plan is None else plan["deep"],
+               "d3": None if plan is None or not plan["b"][2] else pct(last.close / plan["b"][2] - 1),
                "ts": last.tstate, "fg": None if fund is None else fund["grade"],
                "au": None if fund is None or fund["analyst"] is None else fund["analyst"]["up"], "ai": None if ai is None else round(ai * 100),
                "mv": None if move is None else {k: move[k] for k in ("dir", "tier", "r", "ago")},
