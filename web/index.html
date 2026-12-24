@@ -274,6 +274,10 @@ const FG = { '탄탄': 'b-ok', '보통': 'b-weak', '주의': 'b-warn' };
 // 가격 수준: none(비쌈) / watch(관심 구간, 성적은 평균과 같음) / buy(적정 매수가 아래) / deep(3년 내 최대 낙폭도 넘음)
 const lvlOf = s => s.bz === 3 ? (s.deep ? 'deep' : 'buy') : s.bz ? 'watch' : 'none';
 const bzBadge = s => s.bz === 3 ? (s.deep ? `<span class="badge b-warn">이례적 급락</span>` : `<span class="badge b-ok">적정 매수가 아래</span>`) : s.bz ? `<span class="badge b-weak">관심 구간</span>` : '';
+// 매수 구간 신뢰도: 적정 매수가 아래인 종목만 h(높음)/m(보통)/l(낮음)
+const TG = { h: ['신뢰도 높음', 'b-ok'], m: ['신뢰도 보통', 'b-weak'], l: ['신뢰도 낮음', 'b-warn'] };
+const tgBadge = s => s.tg ? `<span class="badge ${TG[s.tg][1]}">${TG[s.tg][0]}</span>` : bzBadge(s);
+const tgOrd = s => ({ h: 0, m: 1, l: 2 })[s.tg] ?? 1;
 const idxOf = s => { const k = s.m === 'US' ? 'SP500' : s.t.endsWith('.KQ') ? 'KOSDAQ' : 'KOSPI'; return S.data.markets[s.m].index.find(x => x.k === k) || S.data.markets[s.m].index[0]; };
 const isPanic = s => !!idxOf(s).panic;
 const fgBadge = s => s.fg ? `<span class="badge ${FG[s.fg]}">재무 ${s.fg}</span>` : '';
@@ -299,33 +303,53 @@ function row(s, metaHtml, rightHtml) {
     <div class="right">${rightHtml ?? `<div class="price num">${fmtPrice(s.c, s.m)}</div><div class="chg num ${cls(s.r)}">${sign(s.r)}</div>`}</div></button>`;
 }
 
+/* ---------- 매수 구간 신뢰도 설명 ---------- */
+function trustFold(TR, buy) {
+  const G = TR.g, U = TR.use, kr = S.market === 'KR', cnt = k => buy.filter(s => s.tg === k).length;
+  const tr = (name, x) => x && x.win60 != null ? `<tr><td>${name}</td><td><b>${x.win60}%</b></td><td class="${cls(x.mean60)}">${sign(x.mean60)}</td><td>${x.bad30}%</td></tr>` : '';
+  const low = [U.alone && '혼자 빠진 종목(같은 날 적정 매수가 아래인 종목이 전체의 5% 미만)', U.shock && '최근 5일 안에 하루 -8% 넘게 급락한 종목', U.ai && 'AI 상승 확률이 50% 미만인 종목', U.krup && '시장 급락기인데 최근 1년 수익률이 플러스인 종목(오르다 꺾인 종목)'].filter(Boolean);
+  const calmHi = [U.together && '여러 종목이 함께 빠졌고(15% 이상)', U.lowvol && '변동성이 낮은 종목'].filter(Boolean).join(' ');
+  return `<details class="fold"><summary>신뢰도는 어떻게 매기나 <span style="font-weight:500;color:var(--weak)">높음 ${cnt('h')} · 보통 ${cnt('m')} · 낮음 ${cnt('l')}</span></summary><div class="in">
+    같은 '적정 매수가 아래'라도 조건에 따라 3개월 뒤 성적이 크게 갈렸어요.
+    <table class="t num" style="margin:10px -14px;width:calc(100% + 28px)"><tr><th>신뢰도</th><th>3개월 뒤 상승</th><th>평균</th><th>30%↑ 손실</th></tr>
+      ${tr('높음', G.h)}${tr('보통', G.m)}${tr('낮음', G.l)}${tr('등급 없이 전체', TR.all)}</table>
+    <b>낮음</b> ${low.join(', ')}.<br>
+    <b>높음</b> ${calmHi ? `평온한 시장에서는 ${calmHi}.` : '평온한 시장에서는 높음을 주지 않아요.'} 시장 급락기에는 ${kr ? (U.krsold ? '이미 1년 넘게 빠져 있던 종목 중 과매도이거나 변동성이 낮은 종목.' : '이미 1년 넘게 빠져 있던 종목.') : '적정 매수가 아래인 종목 대부분.'}<br>
+    <b>이 숫자의 한계</b> 높음의 ${G.h.panicShare}%는 시장 급락기에 나왔어요${G.h.calm.win60 != null ? `. 평온한 시장만 보면 높음도 ${G.h.calm.win60}%예요` : ''}.
+    해마다 ${G.h.yMin}~${G.h.yMax}%로 흔들렸고${G.h.yLow ? `, ${G.h.yN}개 해 중 ${G.h.yLow}개 해는 절반도 못 올랐어요` : ''}.
+    높음이 낮음보다 좋았던 해는 ${TR.yrs[1]}번 중 ${TR.yrs[0]}번이에요. 기준을 과거 데이터를 보고 정했기 때문에 실제로는 이보다 낮게 나올 수 있어요.
+    그래서 '높음을 고른다'보다 <b>'낮음을 피한다'</b>는 용도로 쓰는 게 안전해요.</div></details>`;
+}
+
 /* ---------- 찬스 탭 ---------- */
 function viewHome() {
   const mk = S.data.markets[S.market], st = mk.stats, L = st.level, A = mk.ai, P = st.plan, Z = st.zone, all = stocks();
   const main = mk.index[0], panic = !!main.panic, f = S.homeF;
   const upT = s => s.ts === 'up' || s.ts === 'pull';
-  const pass = s => f === 'solid' ? s.fg !== '주의' : f === 'up' ? upT(s) : f === 'both' ? (s.fg !== '주의' && upT(s)) : true;
+  const pass = s => f === 'trust' ? s.tg !== 'l' : f === 'solid' ? s.fg !== '주의' : f === 'up' ? upT(s) : f === 'both' ? (s.fg !== '주의' && upT(s)) : true;
   const list = all.filter(pass);
-  const buy = list.filter(s => s.bz === 3).sort((a, b) => a.d3 - b.d3);
+  const TR = st.trust, buy = list.filter(s => s.bz === 3).sort((a, b) => tgOrd(a) - tgOrd(b) || a.d3 - b.d3);
   const watch = list.filter(s => s.bz === 1 || s.bz === 2).sort((a, b) => a.d3 - b.d3);
   const hot = list.filter(s => s.hz >= 1).sort((a, b) => b.hz - a.hz);
   const sec = (key, arr, fn, n = 6) => arr.slice(0, S.more[key] ? 300 : n).map(fn).join('') +
     (arr.length > n ? `<button class="more" data-more="${key}">${S.more[key] ? '접기' : `${arr.length - n}개 더 보기`}</button>` : '');
   const chip = (k, t) => `<button class="chip ${f === k ? 'on' : ''}" data-homef="${k}">${t}</button>`;
-  const sub = s => `<div class="sub2 num">적정 매수가보다 ${Math.abs(s.d3).toFixed(1)}% 낮음${s.tp ? ` · 목표 <span class="up">+${s.tp[0]}%</span> ~ +${s.tp[1]}%` : ''}</div>`;
+  const sub = s => `<div class="sub2 num">${s.tg === 'l' && s.tw && s.tw.length ? `<span style="color:#d9480f;font-weight:600">${s.tw.join(' · ')}</span> · ` : ''}적정 매수가보다 ${Math.abs(s.d3).toFixed(1)}% 낮음${s.tp && s.tg !== 'l' ? ` · 목표 <span class="up">+${s.tp[0]}%</span> ~ +${s.tp[1]}%` : ''}</div>`;
   const lr = (name, x) => x ? `<tr><td>${name}</td><td><b>${x.win60}%</b></td><td class="${cls(x.mean60)}">${sign(x.mean60)}</td><td>${x.bad30}%</td></tr>` : '';
 
   // 오늘의 판단
   const withAi = all.filter(s => s.ai != null), nAi = withAi.filter(s => s.ai >= AI_STRONG).length, shr = withAi.length ? 100 * nAi / withAi.length : 0;
   const top = A ? A.all.rows[A.all.rows.length - 1] : null, E = A && A.epi;
+  const b3 = all.filter(s => s.bz === 3 && s.tg), nh = b3.filter(s => s.tg === 'h').length, nl = b3.filter(s => s.tg === 'l').length;
+  const tsum = !TR || !b3.length ? '' : ` 오늘 적정 매수가 아래 ${b3.length}개 중 신뢰도 높음은 <b>${nh}개</b>, 낮음은 <b>${nl}개</b>예요.${nh === 0 && nl > b3.length / 2 ? ' 대부분 조심할 조건에 걸려 있어 서두를 자리는 아니에요.' : ''}`;
   let hero;
   if (A && shr >= 10) hero = ['go', '시장 전체 매수 신호', '시장이 많이 빠졌어요. 나눠서 사기 시작할 만한 시기예요',
     `전체 종목의 <b>${Math.round(shr)}%</b>에 AI 강한 신호가 떴어요. 이런 시기에 산 종목은 한 달 뒤 <b>${top.up}%</b>가 올라 있었어요${E ? `(신호가 있던 ${E.months}개 달 중 ${E.monthsUp}%가 플러스)` : ''}. 아래 '적정 매수가 아래 종목'부터 살펴보세요.`];
   else if (panic) hero = ['fear', '시장 급락기', `${main.name}가 고점에서 ${Math.abs(main.dd60).toFixed(0)}% 빠졌어요`,
-    L && L.buyPanic ? `과거 이런 시기에 적정 매수가 아래였던 종목은 3개월 뒤 <b>${L.buyPanic.win60}%</b>가 올라 있었어요(평균 ${sign(L.buyPanic.mean60)}${L.restPanic ? `, 같은 시기 나머지 종목은 ${L.restPanic.win60}%` : ''}). 다만 바닥은 알 수 없어요. AI 강한 신호는 아직 ${nAi}개뿐이니 한 번에 사지 말고 나눠서 사세요.`
+    L && L.buyPanic ? `과거 이런 시기에 적정 매수가 아래였던 종목은 3개월 뒤 <b>${L.buyPanic.win60}%</b>가 올라 있었어요(평균 ${sign(L.buyPanic.mean60)}${L.restPanic ? `, 같은 시기 나머지 종목은 ${L.restPanic.win60}%` : ''}). 다만 바닥은 알 수 없어요. AI 강한 신호는 아직 ${nAi}개뿐이니 한 번에 사지 말고 나눠서 사세요.${tsum}`
       : '매수 구간에 들어온 종목이 늘어나는 때예요. 한 번에 사지 말고 나눠서 사세요.'];
   else hero = ['wait', '평온한 시장', '혼자 빠진 종목은 싸 보여도 조심하세요',
-    L && L.buyCalm ? `시장이 멀쩡할 때 적정 매수가 아래로 내려온 종목은 3개월 뒤 <b>${L.buyCalm.win60}%</b>가 올라, 아무 날에 산 것(${(L.anyCalm || L.any).win60}%)과 차이가 없었어요. 그 종목만의 악재일 수 있으니 재무와 뉴스를 먼저 확인하세요. 저점 매수가 뚜렷하게 통한 건 시장 전체가 빠졌을 때였어요${L.buyPanic ? `(${L.buyPanic.win60}%)` : ''}.`
+    L && L.buyCalm ? `시장이 멀쩡할 때 적정 매수가 아래로 내려온 종목은 3개월 뒤 <b>${L.buyCalm.win60}%</b>가 올라, 아무 날에 산 것(${(L.anyCalm || L.any).win60}%)과 차이가 없었어요. 그 종목만의 악재일 수 있으니 재무와 뉴스를 먼저 확인하세요. 저점 매수가 뚜렷하게 통한 건 시장 전체가 빠졌을 때였어요${L.buyPanic ? `(${L.buyPanic.win60}%)` : ''}.${tsum}`
       : '시장 전체 매수 신호는 꺼져 있어요. 적정 매수가 아래에서만 관심을 두세요.'];
 
   let h = `<div class="hero"><span class="pill ${hero[0]}"><i></i>${hero[1]}</span>
@@ -333,11 +357,12 @@ function viewHome() {
     <div class="idx">${mk.index.map(i => `<div><div class="k">${i.name}</div><div class="v num">${i.c.toLocaleString()}</div>
       <div class="num ${cls(i.r)}" style="font-size:13px;font-weight:600">${sign(i.r)}</div>
       <div style="font-size:12px;color:var(--weak);margin-top:3px">60일 고점 대비 ${sign(i.dd60)}</div></div>`).join('')}</div></div>
-    <div class="chips">${chip('all', '전체')}${chip('solid', '재무 주의 제외')}${chip('up', '장기 상승 추세')}${chip('both', '주의 제외 + 상승 추세')}</div>
+    <div class="chips">${chip('all', '전체')}${chip('trust', '신뢰도 낮음 제외')}${chip('solid', '재무 주의 제외')}${chip('up', '장기 상승 추세')}${chip('both', '주의 제외 + 상승 추세')}</div>
 
     <div class="card"><h2>적정 매수가 아래 종목 <span style="color:var(--green)">${buy.length}</span></h2>
-    <div class="desc">평소 빠지던 폭의 가장 깊은 5%보다 더 내려온 종목. 많이 내려온 순서예요.</div>
-    ${buy.length ? sec('in', buy, s => row(s, `${bzBadge(s)} ${fgBadge(s)}${sub(s)}`)) : `<div class="empty"><b>조건에 맞는 종목이 없어요</b>필터를 '전체'로 바꿔 보세요.</div>`}</div>
+    <div class="desc">평소 빠지던 폭의 가장 깊은 5%보다 더 내려온 종목. ${TR ? '신뢰도 높은 순, 그다음 많이 내려온 순서예요.' : '많이 내려온 순서예요.'}</div>
+    ${buy.length ? sec('in', buy, s => row(s, `${tgBadge(s)}${s.tg && s.deep ? ' <span class="badge b-warn">이례적 급락</span>' : ''} ${fgBadge(s)}${sub(s)}`)) : `<div class="empty"><b>조건에 맞는 종목이 없어요</b>필터를 '전체'로 바꿔 보세요.</div>`}
+    ${TR && TR.g.h.win60 != null ? trustFold(TR, buy) : ''}</div>
 
     <div class="card"><h2>관심 구간 종목 <span style="color:var(--blue)">${watch.length}</span></h2>
     <div class="desc">꽤 빠졌지만 적정 매수가까지는 아직 남은 종목. 여기서 산 과거 성적은 평균과 같았어요.</div>
@@ -630,11 +655,20 @@ function renderDetail() {
   const ts = TS[d.tr.s], tst = st.trend[d.tr.s], strongAi = d.ai >= AI_STRONG;
   // 한 줄 결론: 가격 수준(관심/적정 매수가 아래/이례적 급락) x 시장 상황(급락기/평온)
   const L = st.level, lv = lvlOf(d), pn = isPanic(d), inz = p && d.c <= p.b[2];
+  const TR = st.trust, tg = d.trust && TR ? d.trust.g : null;
+  const tx = !tg ? null : [TR.g[tg][d.trust.panic ? 'panic' : 'calm'], TR.g[tg]].find(x => x && x.win60 != null) || null;
   let call = ['', '가격 구간을 계산할 수 없어요', '상장한 지 3년이 안 돼서 평소 등락 폭을 알 수 없어요.'];
   if (p) { const gap = Math.abs(100 * (d.c / p.b[2] - 1)).toFixed(1), base = L ? (L.anyCalm || L.any).win60 : null;
     if (!inz) call = p.hz ? ['warn', '많이 오른 구간이에요', `새로 사기엔 부담스러운 자리예요. 적정 매수가는 <b>${fmtPrice(p.b[2], d.m)}</b>(지금보다 -${gap}%)예요.`]
       : ['', lv === 'watch' ? '꽤 빠졌지만 아직 적정 매수가 위예요' : '기다리는 구간이에요',
          `적정 매수가는 <b>${fmtPrice(p.b[2], d.m)}</b>예요. 지금보다 <b>-${gap}%</b> 더 내려와야 해요.${lv === 'watch' ? ' 이 정도 빠진 자리에서 산 과거 성적은 아무 날과 같았어요.' : ''}`];
+    else if (tg && tx) { const head = `적정 매수가 ${fmtPrice(p.b[2], d.m)}보다 <b>${gap}% 낮아요</b>.${lv === 'deep' ? ' 최근 3년 중 가장 깊었던 낙폭도 넘었어요.' : ''}`;
+      call = tg === 'h' ? ['good', lv === 'deep' ? '평소 범위를 벗어난 급락, 신뢰도는 높아요' : '적정 매수가 아래, 신뢰도 높음',
+          `${head} 조건이 이와 같았던 과거 사례는 3개월 뒤 <b>${tx.win60}%</b>가 올라 있었어요(평균 ${sign(tx.mean60)}). 바닥은 알 수 없으니 나눠서 사세요.`]
+        : tg === 'l' ? ['warn', '싸 보이지만 조심할 자리예요',
+          `${head} 다만 <b>${d.tw.join(', ')}</b>에 해당해 신뢰도가 낮아요. 이런 조건에서는 3개월 뒤 ${tx.win60}%만 올랐고, 30% 넘게 손실 난 경우가 ${tx.bad30}%였어요. 악재가 있는지 먼저 확인하세요.`]
+        : ['', lv === 'deep' ? '평소 범위를 벗어난 급락이에요' : '적정 매수가 아래, 신뢰도는 보통',
+          `${head} 비슷한 조건의 과거 사례는 3개월 뒤 ${tx.win60}%가 올라${base != null ? ` 아무 날(${base}%)과 큰 차이가 없었고` : ''}, 30% 넘게 손실 난 경우가 ${tx.bad30}%였어요.`]; }
     else { const x = L && L[(lv === 'deep' ? 'deep' : 'buy') + (pn ? 'Panic' : 'Calm')];
       call = [pn ? 'good' : lv === 'deep' ? 'warn' : '', lv === 'deep' ? '평소 범위를 벗어난 급락이에요' : '적정 매수가 아래예요',
         `적정 매수가 ${fmtPrice(p.b[2], d.m)}보다 <b>${gap}% 낮아요</b>.${lv === 'deep' ? ' 최근 3년 중 가장 깊었던 낙폭도 넘었어요.' : ''}` + (!x ? '' : pn
@@ -647,12 +681,25 @@ function renderDetail() {
       <div style="font-size:12.5px;color:var(--weak)">${esc(code(d))}${d.k ? ' ' + esc(d.n) : ''}${d.sec ? ' · ' + esc(d.sec) : ''}</div></div></div>
       <div class="px num">${fmtPrice(d.c, d.m)}</div><div class="ch num ${cls(d.r)}">${sign(d.r)} <span style="color:var(--weak);font-weight:500">${mmdd(d.date)} 종가${f && f.cap ? ' · 시가총액 ' + big(f.cap, d.m === 'KR' ? 'KRW' : 'USD') : ''}</span></div></div>
     <div class="call"><div class="ct ${call[0]}">${call[1]}</div><div class="cd">${call[2]}</div>
-      <div class="tags"><span class="tag ${ts[1] === 'red' ? 'r' : ts[1] === 'blue' ? 'b' : ''}">추세<b>${ts[0]}</b></span>${fgTag}${d.ai != null ? `<span class="tag ${strongAi ? 'r' : ''}">AI<b>${strongAi ? '강한 신호 ' + d.ai + '%' : '신호 없음'}</b></span>` : ''}</div></div>
+      <div class="tags">${tg ? `<span class="tag ${tg === 'h' ? 'g' : tg === 'l' ? 'w' : ''}">매수 신뢰도<b>${TG[tg][0].slice(4)}</b></span>` : ''}<span class="tag ${ts[1] === 'red' ? 'r' : ts[1] === 'blue' ? 'b' : ''}">추세<b>${ts[0]}</b></span>${fgTag}${d.ai != null ? `<span class="tag ${strongAi ? 'r' : ''}">AI<b>${strongAi ? '강한 신호 ' + d.ai + '%' : '신호 없음'}</b></span>` : ''}</div></div>
     ${p ? ruler(d) : ''}
     ${d.move ? moveCard(d) : ''}
     <div class="chartwrap"><canvas id="cv" height="300"></canvas>
       <div class="legend"><span><i style="background:#fe9800"></i>20일선</span><span><i style="background:#8b5cf6"></i>50일선</span><span><i style="background:#8b95a1"></i>200일선</span><span><i style="background:#03b26c;height:8px;opacity:.35"></i>적정 매수가 아래</span><span><i style="background:#f76707"></i>목표가</span></div>
       <div class="ranges">${[[60, '3개월'], [120, '6개월'], [260, '1년']].map(([n, t]) => `<button data-range="${n}" class="${range === n ? 'on' : ''}">${t}</button>`).join('')}</div></div>`;
+
+  if (tg && tx) { const icn = { good: ['ok', '✓'], mid: ['warn', '!'], bad: ['bad', '✕'] }, G = TR.g;
+    const tr3 = (k, name) => G[k].win60 == null ? '' : `<tr style="${k === tg ? 'background:#f2f4f6' : ''}"><td>${k === tg ? '<b>' + name + ' (이 종목)</b>' : name}</td><td><b>${G[k].win60}%</b></td><td class="${cls(G[k].mean60)}">${sign(G[k].mean60)}</td><td>${G[k].bad30}%</td></tr>`;
+    h += `<div class="card"><h2>이 가격, 믿고 사도 될까</h2>
+      <div class="big" style="color:${tg === 'h' ? '#028a54' : tg === 'l' ? '#d9480f' : 'inherit'}">${TG[tg][0]}<small>${d.trust.panic ? '시장 급락기 기준' : '평온한 시장 기준'}</small></div>
+      <div class="desc">적정 매수가 아래인 종목을, 과거에 성적을 가른 조건으로 다시 걸러 본 결과예요.</div>
+      ${d.trust.f.map(c => `<div class="fchk ${icn[c.s][0]}"><span class="ic">${icn[c.s][1]}</span><span class="t">${c.l}<small>${c.v}</small></span></div>`).join('')}
+      <div class="st3" style="padding-top:14px"><div><div class="v num">${tx.win60}%</div><div class="k">같은 조건<br>3개월 뒤 상승</div></div>
+        <div><div class="v num ${cls(tx.mean60)}">${sign(tx.mean60)}</div><div class="k">평균 수익</div></div>
+        <div><div class="v num dn">${tx.bad30}%</div><div class="k">30% 넘게<br>손실 난 비율</div></div></div>
+      <details class="fold"><summary>등급별 과거 성적과 한계</summary><div class="in">
+        <table class="t num" style="margin:0 -14px 10px;width:calc(100% + 28px)"><tr><th>신뢰도</th><th>3개월 뒤 상승</th><th>평균</th><th>30%↑ 손실</th></tr>${tr3('h', '높음')}${tr3('m', '보통')}${tr3('l', '낮음')}</table>
+        높음은 대부분(${G.h.panicShare}%) 시장 급락기에 나왔고, 해마다 ${G.h.yMin}~${G.h.yMax}%로 흔들렸어요. 기준을 과거 데이터를 보고 정했기 때문에 실제로는 이보다 낮게 나올 수 있어요. 그 당시 실제 대형주 기준이고, 이 종목 하나의 미래를 보장하지 않아요.</div></details></div>`; }
 
   // 매수·매도 계획: '사는 가격'과 '파는 가격'을 따로 보여준다 (섞어서 정렬하면 산 값보다 싸게 파는 것처럼 보인다)
   if (p) { const own = p.own, T = p.t, b3 = p.b[2], pc = v => sign(+(100 * (v / d.c - 1)).toFixed(1));

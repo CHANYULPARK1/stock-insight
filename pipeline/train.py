@@ -59,11 +59,13 @@ def main() -> None:
             if len(te) == 0:
                 continue
             m = model().fit(tr[M.FEATS], tr.y)
-            t = te[["date", "y", "fwd20", "mv_dn", "mv_up", "up_evt", "dn_evt"]].copy()
+            t = te[["date", "ticker", "y", "fwd20", "mv_dn", "mv_up", "up_evt", "dn_evt"]].copy()
             t["p"] = m.predict_proba(te[M.FEATS])[:, 1]
             out.append(t)
             print(mk, yr, "done", flush=True)
         o = pd.concat(out)
+        if P.ready(mk):                       # 매수 신뢰도 검증(trust.py)에서 'AI 확률이 낮으면 제외' 규칙을 시험할 때 쓴다
+            o[["date", "ticker", "p"]].to_parquet(F.DATA / f"oos_{mk}PIT.parquet", index=False)
         # 강한 신호(75%+)가 '언제' 뜨는지: 대부분 시장 전체가 급락한 시기에 한꺼번에 뜬다 -> 달 단위로 묶어서도 본다
         day = o.groupby("date").agg(n=("y", "size"), base=("y", "mean"), k=("p", lambda x: int((x >= 0.75).sum())))
         top = o[o.p >= 0.75].join(day[["base", "n", "k"]], on="date")

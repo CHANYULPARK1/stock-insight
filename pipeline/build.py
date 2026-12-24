@@ -21,6 +21,7 @@ import pandas as pd
 
 import features as F
 import mlfeat as M
+import trust as T
 
 warnings.filterwarnings("ignore")
 ROOT = Path(__file__).resolve().parent.parent
@@ -294,7 +295,8 @@ def fund_block(t: str, price: float) -> dict | None:
             "analyst": analyst, "asof": d.get("fetched")}
 
 
-def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, pl: dict | None = None) -> tuple[dict, dict]:
+def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, pl: dict | None = None,
+                tr: dict | None = None) -> tuple[dict, dict]:
     """종목 상세 JSON 과 목록용 요약을 만든다."""
     last = d.iloc[-1]
     ch = d.tail(260)
@@ -387,7 +389,7 @@ def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, p
         plan["tp"] = [pct(u) for u in up]
         plan["ddp"] = [pct(max(float(np.interp(v, tb["vol"], tb[k])), -0.95)) for k in ("d50", "d25", "d10")]
     run = int((d.tstate != last.tstate)[::-1].cumsum().eq(0).sum())        # 지금 추세 상태가 며칠째인지
-    tr = {"s": last.tstate, "days": run, "vol": num(last.vol60, 4)}
+    tr_state = {"s": last.tstate, "days": run, "vol": num(last.vol60, 4)}
     fund = fund_block(meta["ticker"], float(last.close))
 
     above = [bool(last.close > last[m]) for m in ("ma20", "ma50", "ma200")]
@@ -406,12 +408,13 @@ def ticker_json(d: pd.DataFrame, meta: dict, nd: int, ai: float | None = None, p
                "ts": last.tstate, "fg": None if fund is None else fund["grade"],
                "au": None if fund is None or fund["analyst"] is None else fund["analyst"]["up"], "ai": None if ai is None else round(ai * 100),
                "mv": None if move is None else {k: move[k] for k in ("dir", "tier", "r", "ago")},
+               "tg": None if tr is None else tr["g"], "tw": None if tr is None else [T.WHY[k] for k in tr["why"]],
                "hist": [dip_stat["win"], dip_stat["n"]]}
     detail = {**summary, "date": last.date.strftime("%Y-%m-%d"), "sector": meta.get("sector") or "", "sub": meta.get("sub") or "",
               "ind": {"rsi14": num(last.rsi14, 1), "bb": num(last.bb_z, 2), "dd60": pct(last.dd60),
                       "dd252": pct(last.dd252), "vol": num(last.vol_ratio, 2), "above": above,
                       "atr": pct(last.atr_pct)},
-              "move": move, "ownDn": own_dn, "ownUp": own_up, "plan": plan, "tr": tr, "fund": fund,
+              "move": move, "ownDn": own_dn, "ownUp": own_up, "plan": plan, "tr": tr_state, "fund": fund, "trust": tr,
               "dipFull": dip, "turnFull": turn, "dipHist": dip_hist, "dipStat": dip_stat,
               "turns": turns, "chart": chart}
     return detail, summary
@@ -523,6 +526,7 @@ def main() -> None:
         stp = ROOT / "data" / f"stats_{market}.json"
         st_all = json.loads(stp.read_text(encoding="utf-8")) if stp.exists() else stats(f)
         pl = st_all.get("plan")
+        trust = T.today(f, market, ai, st_all.get("trust"))     # 적정 매수가 아래 종목의 신뢰도(높음/보통/낮음)
         summary["markets"][market] = {"date": latest.strftime("%Y-%m-%d"), "stats": st_all,
                                       "index": market_block(f, market), "ai": ai_stats,
                                       "from": f.date.min().strftime("%Y-%m-%d"),
@@ -530,7 +534,7 @@ def main() -> None:
         for t, d in f.groupby("ticker", sort=False):
             if (latest - d.date.iloc[-1]).days > 5 or t not in meta:
                 continue                      # 거래정지 등으로 최신 시세가 없는 종목 제외
-            detail, s = ticker_json(d, meta[t], nd, ai.get(t), pl)
+            detail, s = ticker_json(d, meta[t], nd, ai.get(t), pl, trust.get(t))
             (OUT / "t" / f"{t}.json").write_text(json.dumps(detail, ensure_ascii=False, separators=(",", ":")),
                                                  encoding="utf-8")
             summary["stocks"].append(s)
