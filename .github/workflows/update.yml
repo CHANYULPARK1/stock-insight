@@ -1,0 +1,51 @@
+# 매일 장 마감 뒤 시세를 받아 계산하고, 앱 화면(web 폴더)을 다시 올린다.
+name: 데이터 업데이트
+on:
+  schedule:
+    - cron: "40 7 * * 1-5"     # 한국 시간 16:40 (국내 장 마감 뒤)
+    - cron: "10 22 * * 1-5"    # 한국 시간 07:10 (미국 장 마감 뒤)
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 재무 데이터 보관함 불러오기
+        uses: actions/cache@v4
+        with:
+          path: data/fund
+          key: fund-${{ github.run_id }}
+          restore-keys: fund-
+      - name: 시세 받기
+        run: python pipeline/download.py
+      - name: 재무 데이터 (일주일에 한 번만 새로 받음)
+        run: python pipeline/fundamentals.py
+        continue-on-error: true
+      - name: 신호 계산
+        run: python pipeline/build.py
+        env:
+          PYTHONPATH: pipeline
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v4

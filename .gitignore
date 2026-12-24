@@ -1,0 +1,12 @@
+__pycache__/
+# 시세·중간 계산 파일은 올리지 않는다 (매일 새로 받음)
+data/*
+!data/universe.csv
+!data/stats_US.json
+!data/stats_KR.json
+!data/ai_stats.json
+!data/model_US.pkl
+!data/model_KR.pkl
+!data/fund/
+web/data/*
+!web/data/logos.json
